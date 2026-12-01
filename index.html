@@ -267,6 +267,20 @@ input.mini{flex:1}
 @keyframes bl{50%{opacity:0}}
 .mem{display:flex;gap:8px;align-items:center;background:var(--card2);border-radius:8px;padding:6px 10px;font-size:14px;color:var(--text)}
 .mem span{flex:1}
+
+#launchBar{position:fixed;left:50%;bottom:86px;transform:translateX(-50%);z-index:99999;display:none;max-width:92%}
+#launchBar.on{display:flex;gap:8px;align-items:center;background:var(--card2);border:1px solid var(--acc);border-radius:999px;padding:8px 8px 8px 18px;box-shadow:0 8px 30px #000a}
+#launchBar b{font-size:15px;color:var(--text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#launchBar button{background:var(--acc);color:#04202a;font-weight:700;border-radius:999px;padding:10px 18px}
+#launchBar .x{background:none;color:var(--muted);padding:10px 12px;font-weight:400}
+.acts{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}
+.acts button,.acts a{background:var(--acc);color:#04202a;font-weight:700;border-radius:999px;padding:9px 16px;font-size:14px;text-decoration:none}
+.acts .alt{background:var(--card2);color:var(--text);border:1px solid var(--line)}
+.msg a.lnk{color:var(--acc2);word-break:break-all}
+#alarmRing{position:fixed;inset:0;z-index:100000;display:none;flex-direction:column;align-items:center;justify-content:center;gap:18px;background:#070b14f2;text-align:center;padding:24px}
+#alarmRing.on{display:flex}
+#alarmRing h2{font-size:30px}
+#alarmRing button{background:var(--acc);color:#04202a;font-weight:800;font-size:18px;border-radius:999px;padding:16px 44px}
 </style>
 </head>
 <body>
@@ -677,6 +691,9 @@ input.mini{flex:1}
 <button id="vMini" class="vmini hide"><canvas id="miniCanvas"></canvas><span id="vMiniT">Listening...</span></button>
 <div id="toast"></div>
 
+
+<div id="launchBar"><b id="lbText"></b><button id="lbGo">Open</button><button class="x" id="lbX">&#10005;</button></div>
+<div id="alarmRing"><h2 id="arTitle">Alarm</h2><p id="arMsg" class="note"></p><button id="arStop">STOP</button></div>
 <script>
 /*
  * IK Bodam - Web version (HTML + JavaScript + Groq API)
@@ -747,6 +764,7 @@ function fmt(t) {
     .replace(/\n+(<div class="fcard)/g, '$1').replace(/(<\/span><\/div>)\n+/g, '$1')
     .replace(/`([^`\n]+)`/g, '<code>$1</code>')
     .replace(/\*\*(.+?)\*\*/g, '<b>$1</b>')
+    .replace(/(^|[\s(])(https?:\/\/[^\s<)]+)/g, (m, a, u) => a + '<a class="lnk" href="' + u + '" target="_blank" rel="noopener">' + u + '</a>')
     .replace(/^#{1,4} +(.+)$/gm, '<b class="hd">$1</b>');
 }
 function stripTags(t) { return t.replace(/\[\[(REMEMBER|FORGET):[^\]]*\]\]/gi, '').replace(/\[\[[^\]]*$/, '').trim(); }
@@ -833,7 +851,8 @@ function systemPrompt() {
   let p = `Your name is ${S.name}. You are the AI assistant of IK Technology, created by Imran. ` +
     `If asked who made you, say that. ${PERS[S.pers]} ${LANGS[S.lang][0]} ${STYLE[S.style]} ` +
     `Do not use emojis. When you write code, a full page or any long text file, deliver it as a file: put each file in its own markdown code block whose info string is the file name, for example \`\`\`index.html or \`\`\`main.py. The app shows these as downloadable files, so keep the text outside the files short (what the file does and how to use it) and never repeat the code. Very short snippets of one to five lines can stay as normal code blocks. ` +
-    `If the user attaches a file, its content is given to you inside a code block named after the file; when asked to change it, return the full updated file with the same name.`;
+    `If the user attaches a file, its content is given to you inside a code block named after the file; when asked to change it, return the full updated file with the same name. ` +
+    `When the user asks for a website or its link, reply with the real official full URL (https://...) on its own line, and one short sentence. Never invent a URL you are not sure about.`;
   if (S.user) p += ` The user's name is ${S.user}.`;
   if (S.memOn) {
     if (memory.length) p += `\nThings you remember about the user:\n- ${memory.join('\n- ')}`;
@@ -993,6 +1012,8 @@ async function handle(text, spoken = false, onPart) {
 
   const local = img || file ? null : localAnswer(text);
   if (local) return reply(local, spoken);
+  const cmd = img || file ? null : (window.runAssistant ? runAssistant(text) : null);
+  if (cmd) return replyActs(cmd, spoken);
 
   busy = true; setThinking(true);
   const bubble = addBubble('', 'bot', 'typing');
@@ -1696,6 +1717,7 @@ function openVoice() {
   $('voice').classList.remove('hide');
   if ('speechSynthesis' in window) { speechSynthesis.cancel(); const u = new SpeechSynthesisUtterance(' '); u.volume = 0; speechSynthesis.speak(u); }
   voiceListen();
+  lockScreen();
 }
 function closeVoice() {
   stopCam();
@@ -1705,6 +1727,7 @@ function closeVoice() {
   vSpeakFin?.();
   vstate = 'off'; vMinimized = false;
   $('voice').classList.add('hide'); $('vMini').classList.add('hide');
+  unlockScreen();
 }
 function voiceListen() {
   if (!voiceOn || vPaused) return;
@@ -2151,6 +2174,224 @@ $('shShare').onclick = async () => {
   try { await navigator.share(data); toast(text ? 'Caption copied too. Paste it in the app.' : 'Shared'); }
   catch (err) { if (err.name !== 'AbortError') { try { await navigator.share({ files: [shFileObj] }); } catch {} } }
 };
+
+// ================= PHONE ASSISTANT (apps, WhatsApp, alarms, links) =================
+const SITES = {
+  google:'https://www.google.com', youtube:'https://www.youtube.com', instagram:'https://www.instagram.com', facebook:'https://www.facebook.com',
+  whatsapp:'https://web.whatsapp.com', gmail:'https://mail.google.com', github:'https://github.com', amazon:'https://www.amazon.in', flipkart:'https://www.flipkart.com',
+  wikipedia:'https://www.wikipedia.org', netflix:'https://www.netflix.com', linkedin:'https://www.linkedin.com', twitter:'https://x.com',
+  chatgpt:'https://chatgpt.com', claude:'https://claude.ai', groq:'https://console.groq.com', netlify:'https://app.netlify.com', telegram:'https://web.telegram.org',
+  spotify:'https://open.spotify.com', maps:'https://www.google.com/maps', 'play store':'https://play.google.com/store', meesho:'https://www.meesho.com', irctc:'https://www.irctc.co.in'
+};
+// Android apps: [package, https url the app handles]
+const APPS = {
+  youtube:['com.google.android.youtube','https://www.youtube.com/'], whatsapp:['com.whatsapp','https://wa.me/'], instagram:['com.instagram.android','https://www.instagram.com/'],
+  facebook:['com.facebook.katana','https://www.facebook.com/'], telegram:['org.telegram.messenger','https://t.me/'], maps:['com.google.android.apps.maps','https://www.google.com/maps'],
+  gmail:['com.google.android.gm','https://mail.google.com/'], spotify:['com.spotify.music','https://open.spotify.com/'], twitter:['com.twitter.android','https://x.com/'],
+  linkedin:['com.linkedin.android','https://www.linkedin.com/'], amazon:['in.amazon.mShop.android.shopping','https://www.amazon.in/'], flipkart:['com.flipkart.android','https://www.flipkart.com/'],
+  netflix:['com.netflix.mediaclient','https://www.netflix.com/'], 'play store':['com.android.vending','https://play.google.com/store'], github:['com.github.android','https://github.com/']
+};
+const ALIAS = { yt:'youtube', 'you tube':'youtube', insta:'instagram', wa:'whatsapp', 'whats app':'whatsapp', watsapp:'whatsapp', whatsap:'whatsapp', fb:'facebook', tg:'telegram', map:'maps', 'google maps':'maps', mail:'gmail', email:'gmail', playstore:'play store', 'play-store':'play store', x:'twitter', tweet:'twitter' };
+const canon = n => { n = (n || '').toLowerCase().trim(); return ALIAS[n] || n; };
+
+function appUrl(name, tail) {
+  const a = APPS[name]; if (!a) return null;
+  const u = new URL(tail || a[1]);
+  const path = u.pathname + u.search + u.hash;
+  return `intent://${u.host}${path}#Intent;scheme=${u.protocol.replace(':','')};package=${a[0]};S.browser_fallback_url=${encodeURIComponent(u.href)};end`;
+}
+const isAndroid = /android/i.test(navigator.userAgent);
+function pickUrl(name, tail) {
+  if (isAndroid && name === 'whatsapp' && !tail) return 'intent://send/#Intent;scheme=whatsapp;package=com.whatsapp;S.browser_fallback_url=' + encodeURIComponent('https://wa.me/') + ';end';
+  return isAndroid && APPS[name] ? appUrl(name, tail) : (tail || (APPS[name] ? APPS[name][1] : SITES[name]));
+}
+
+// launch: try now; if the browser blocked it (no tap), show a big tappable bar
+let lbUrl = '', lbT = null;
+function launch(url, label) {
+  lbUrl = url; $('lbText').textContent = label;
+  try { window.location.href = url; } catch {}
+  clearTimeout(lbT);
+  lbT = setTimeout(() => { if (!document.hidden) $('launchBar').classList.add('on'); }, 1300);
+}
+$('lbGo').onclick = () => { $('launchBar').classList.remove('on'); window.location.href = lbUrl; };
+$('lbX').onclick = () => $('launchBar').classList.remove('on');
+document.addEventListener('visibilitychange', () => { if (document.hidden) { clearTimeout(lbT); $('launchBar').classList.remove('on'); } });
+
+// ---- contacts (saved on this phone only) ----
+let contacts = store.get('bodam_contacts', {});
+const cleanNum = n => { n = String(n).replace(/[^\d+]/g, ''); if (/^\+/.test(n)) return n.slice(1); if (n.length === 10) return '91' + n; return n; };
+const findContact = nm => { nm = nm.toLowerCase().trim(); return Object.keys(contacts).find(k => k === nm) || Object.keys(contacts).find(k => k.includes(nm) || nm.includes(k)); };
+
+// ---- alarms / timers (work while Bodam is open) ----
+let alarms = store.get('bodam_alarms', []);
+let ringCtx = null, ringTimer = null;
+function saveAlarms() { store.set('bodam_alarms', alarms); }
+function fmtT(ms) { return new Date(ms).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' }); }
+function addAlarm(at, label) { alarms.push({ id: Date.now() + Math.random(), at, label: label || 'Alarm' }); saveAlarms(); askNotify(); lockScreen(); }
+function askNotify() { try { if ('Notification' in window && Notification.permission === 'default') Notification.requestPermission(); } catch {} }
+function ringStart(a) {
+  $('arTitle').textContent = a.label; $('arMsg').textContent = fmtT(a.at); $('alarmRing').classList.add('on');
+  try {
+    ringCtx = ringCtx || new (window.AudioContext || window.webkitAudioContext)();
+    ringCtx.resume?.();
+    const beep = () => { const o = ringCtx.createOscillator(), g = ringCtx.createGain(); o.type = 'square'; o.frequency.value = 880; g.gain.value = 0.25; o.connect(g); g.connect(ringCtx.destination); o.start(); o.stop(ringCtx.currentTime + 0.25); };
+    beep(); ringTimer = setInterval(beep, 600);
+  } catch {}
+  try { navigator.vibrate?.([500, 300, 500, 300, 500]); } catch {}
+  try { if ('Notification' in window && Notification.permission === 'granted') new Notification(a.label, { body: fmtT(a.at), requireInteraction: true }); } catch {}
+  try { speak(a.label + '. Time is ' + fmtT(a.at), true); } catch {}
+}
+$('arStop').onclick = () => { clearInterval(ringTimer); ringTimer = null; $('alarmRing').classList.remove('on'); try { speechSynthesis.cancel(); } catch {} try { navigator.vibrate?.(0); } catch {} };
+setInterval(() => {
+  const now = Date.now(); const due = alarms.filter(a => a.at <= now);
+  if (!due.length) return;
+  alarms = alarms.filter(a => a.at > now); saveAlarms();
+  if (due.length) ringStart(due[0]);
+}, 1000);
+
+function toDigits(s) {
+  const W = { ek:1, one:1, do:2, two:2, teen:3, three:3, char:4, chaar:4, four:4, paanch:5, panch:5, five:5, chhe:6, che:6, six:6, saat:7, sat:7, seven:7, aath:8, eight:8, nau:9, nine:9, das:10, ten:10, gyarah:11, eleven:11, barah:12, twelve:12 };
+  return s.replace(/\b(ek|one|do|two|teen|three|char|chaar|four|paanch|panch|five|chhe|che|six|saat|sat|seven|aath|eight|nau|nine|das|ten|gyarah|eleven|barah|twelve)\b/g, w => W[w]);
+}
+function parseAlarm(raw) {
+  const l = toDigits(raw.toLowerCase());
+  // timer: "5 minute baad", "in 10 minutes", "2 ghante baad", "30 second"
+  const t = l.match(/(\d+(?:\.\d+)?)\s*(sec|second|seconds|min|minute|minutes|mins|ghanta|ghante|hour|hours|hr|hrs)\b/);
+  if (t && /(baad|bad|later|timer|after|in\s|mein|me\s|ke baad|jaga|wake|alarm|remind|yaad)/.test(l) && !/\d\s*[:.]\s*\d|\b(am|pm|baje|bje)\b/.test(l)) {
+    const v = parseFloat(t[1]), u = t[2];
+    const ms = /^sec/.test(u) ? v * 1000 : /^(min)/.test(u) ? v * 60000 : v * 3600000;
+    return { at: Date.now() + ms, human: `in ${t[1]} ${u}` };
+  }
+  // clock time: "7 baje", "7:30 am", "6.45 pm", "subah 6 baje", "raat 10 baje"
+  const m = l.match(/(\d{1,2})(?:\s*[:.]\s*(\d{2}))?\s*(am|pm|baje|bje)?/);
+  if (!m) return null;
+  let h = +m[1], mi = m[2] ? +m[2] : 0; if (h > 24 || mi > 59) return null;
+  const pm = /\bpm\b|shaam|sham|raat|dopahar|evening|night|afternoon/.test(l), am = /\bam\b|subah|savere|morning/.test(l);
+  if (pm && h < 12) h += 12; if (am && h === 12) h = 0;
+  const d = new Date(); d.setHours(h, mi, 0, 0);
+  if (!pm && !am && h < 12 && d.getTime() <= Date.now()) { const d2 = new Date(d); d2.setHours(h + 12); if (d2.getTime() > Date.now()) d.setTime(d2.getTime()); }
+  if (d.getTime() <= Date.now()) d.setDate(d.getDate() + 1);
+  return { at: d.getTime(), human: 'at ' + fmtT(d.getTime()) };
+}
+
+function siteFromText(l) {
+  const dm = l.match(/\b([a-z0-9-]+(?:\.[a-z0-9-]+)*\.(?:com|in|org|net|io|ai|co|dev|app|edu|gov|ac\.in|co\.in|me|tv|xyz))(\/\S*)?/i);
+  if (dm) return { url: 'https://' + dm[1] + (dm[2] || ''), name: dm[1] };
+  const keys = Object.keys(SITES).sort((a, b) => b.length - a.length);
+  const k = keys.find(k => new RegExp('\\b' + k + '\\b').test(l));
+  return k ? { url: SITES[k], name: k } : null;
+}
+
+// returns { text, acts:[{label,url,alt}] } or null (then the AI answers)
+function runAssistant(raw) {
+  const t = raw.trim(); const l = t.toLowerCase().replace(/[?!.,]+$/g, '').trim();
+
+  // help
+  if (/^(help|what can you do|tum kya kya kar sakte ho|commands|kya kar sakte ho)$/.test(l))
+    return { text: 'I can do these on your phone:\n- "YouTube kholo" or "open Instagram" (opens the app)\n- "YouTube pe arijit songs chalao" (search in YouTube)\n- "Ali ka number save kar 9876543210"\n- "Ali ko WhatsApp pe bolo kal milte hain"\n- "7 baje alarm laga" or "10 minute baad alarm"\n- "flipkart ka link do" or "open github.com"\n- "mere alarms dikhao" / "sab alarm hata do"\nNote: WhatsApp opens with the message ready, you press Send. Alarms ring while Bodam is open.' };
+
+  // contacts
+  let m = l.match(/^(?:save contact|contact save|contact add)\s+(.+?)\s+(\+?[\d\s-]{10,15})$/) || l.match(/^(.+?)\s+ka\s+(?:number|no|nambar)\s+(?:save|add)\s*(?:kar|karo|kr)?\s*(\+?[\d\s-]{10,15})$/) || l.match(/^save\s+(.+?)\s+(?:number\s+)?(\+?[\d\s-]{10,15})$/);
+  if (m) { const nm = m[1].trim(); contacts[nm] = cleanNum(m[2]); store.set('bodam_contacts', contacts); return { text: `Saved ${nm}'s number on this phone. Now say "${nm} ko WhatsApp pe bolo hello".` }; }
+  if (/^(mere )?contacts?( dikhao| list| show)?$/.test(l)) { const k = Object.keys(contacts); return { text: k.length ? 'Saved contacts:\n- ' + k.map(x => x + ': ' + contacts[x]).join('\n- ') : 'No contacts saved yet. Say "Ali ka number save kar 9876543210".' }; }
+
+  // alarms: list / delete
+  if (/(mere |my )?alarms?( kitne| dikhao| list| show| kab)/.test(l) || /^(alarms?|timers?)$/.test(l))
+    return { text: alarms.length ? 'Your alarms:\n- ' + alarms.sort((a, b) => a.at - b.at).map(a => fmtT(a.at) + ' ' + a.label).join('\n- ') : 'No alarms set.' };
+  if (/(alarm|timer).*(hata|delete|cancel|band|clear|remove)|(hata|delete|cancel|band|clear|remove).*(alarm|timer)/.test(l)) { const n = alarms.length; alarms = []; saveAlarms(); return { text: n ? `Removed ${n} alarm${n > 1 ? 's' : ''}.` : 'No alarms were set.' }; }
+  // alarms: set
+  if (/\b(alarm|timer|jaga|jagana|uthana|wake me|remind|yaad dila)/.test(l)) {
+    const p = parseAlarm(l);
+    if (p) {
+      const label = /remind|yaad/.test(l) ? 'Reminder: ' + t.replace(/\b(mujhe|remind me|yaad dila(?:na|o)?|baad|in|minutes?|mins?|ghante|ghanta|hours?|\d+|baje|alarm|timer|set|laga(?:o|do)?|kar(?:o|do)?|dila\w*)\b/gi, ' ').replace(/\s+/g, ' ').trim() : 'Alarm';
+      addAlarm(p.at, label);
+      return { text: `Alarm set ${p.human}. Keep Bodam open (screen on) so it can ring.`, acts: [] };
+    }
+    return { text: 'Tell me the time, like "7 baje alarm laga" or "10 minute baad alarm".' };
+  }
+
+  // WhatsApp message
+  let who = '', msg = '';
+  const a1 = l.match(/^(.+?)\s+ko\s+(?:whatsapp|watsapp|whats app|wa)(?:\s+pe|\s+par|\s+me|\s+mein)?\s+(?:message\s+|msg\s+)?(?:bhej(?:o|do)?\s+|likh(?:o|do)?\s+|bol(?:o|do)?\s+|send\s+)?(.+)$/);
+  const a2 = l.match(/^(?:send\s+)?(?:a\s+)?(?:whatsapp|message|msg)\s+(?:to\s+)?(.+?)\s+(?:saying|that says|:|-)\s*(.+)$/);
+  const a3 = l.match(/^(.+?)\s+ko\s+(?:message|msg)\s+(?:bhej(?:o|do)?|kar(?:o|do)?|likh(?:o|do)?)\s*[:,-]?\s*(.+)$/);
+  const a4 = l.match(/^(?:whatsapp|watsapp|wa)\s+(?:pe|par|me|mein)\s+(.+?)\s+ko\s+(?:message\s+|msg\s+)?(?:bhej(?:o|do)?\s+|likh(?:o|do)?\s+|bol(?:o|do)?\s+)?(.+)$/);
+  const mm = a1 || a2 || a3 || a4;
+  if (mm) { who = mm[1].trim(); msg = mm[2].trim(); }
+  if (mm) {
+    if (who) {
+      // keep original casing for the message body
+      const idx = t.toLowerCase().lastIndexOf(msg); const body = idx >= 0 ? t.slice(idx) : msg;
+      const key = findContact(who); const num = key ? contacts[key] : (/^\+?[\d\s-]{10,15}$/.test(who) ? cleanNum(who) : '');
+      const u = `https://wa.me/${num}?text=${encodeURIComponent(body)}`;
+      const url = isAndroid ? appUrl('whatsapp', u) : u;
+      const to = key || (num ? num : 'a contact you pick');
+      return { text: `Opening WhatsApp for ${to} with your message ready: "${body}". Press Send there.${num ? '' : ' I do not have this number saved, so you will pick the contact. Say "' + who + ' ka number save kar 98xxxxxxxx" to skip this next time.'}`, acts: [{ label: 'Open WhatsApp', url }], auto: { url, label: 'WhatsApp: ' + body.slice(0, 30) } };
+    }
+  }
+
+  // youtube search / play
+  m = l.match(/^(?:youtube|yt|you tube)\s+(?:pe|par|me|mein|per|ma)\s+(.+?)(?:\s+(?:chalao|chala do|chalao na|play|search|dhundo|dikhao|laga do|lagao|sunao))?$/) || l.match(/^(?:play|search)\s+(.+?)\s+(?:on|in)\s+(?:youtube|yt)$/) || l.match(/^(?:youtube|yt)\s+(?:search|play)\s+(.+)$/) || l.match(/^(.+?)\s+(?:youtube|yt)\s+(?:pe|par|me)\s+(?:chalao|chala do|play|search|dhundo|dikhao|laga do|lagao|sunao)$/);
+  if (m) {
+    const q = m[1].replace(/\s+(chalao|play|search)$/, '').trim();
+    const web = 'https://www.youtube.com/results?search_query=' + encodeURIComponent(q);
+    const url = pickUrl('youtube', web);
+    return { text: `Searching YouTube for "${q}". Tap the first video to play it.`, acts: [{ label: 'Open YouTube results', url }], auto: { url, label: 'YouTube: ' + q } };
+  }
+
+  // open an app / website:  "X kholo", "open X", "X open kar", "X chalu kar"
+  m = l.match(/^(?:please\s+)?(?:open|launch|start|chalu kar|kholo|khol do|khol)\s+(.+?)(?:\s+(?:app|website|site))?$/) || l.match(/^(.+?)\s+(?:kholo|khol do|khol|open kar(?:o|do)?|open|chalu kar(?:o|do)?|chalao|start kar(?:o|do)?|laga do)$/) ;
+  if (m) {
+    const nm = canon(m[1].replace(/\b(app|website|site|ko|ka|ki|please|mere liye|mujhe)\b/g, ' ').replace(/\s+/g, ' ').trim());
+    if (nm.split(' ').length > 3) return null;
+    if (APPS[nm]) { const url = pickUrl(nm); return { text: `Opening ${nm}.`, acts: [{ label: 'Open ' + nm, url }], auto: { url, label: nm } }; }
+    const s = siteFromText(nm) || siteFromText(l);
+    if (s) return { text: `Opening ${s.name}: ${s.url}`, acts: [{ label: 'Open ' + s.name, url: s.url }], auto: { url: s.url, label: s.name } };
+    if (/^(camera|settings|dialer|phone|calculator|clock|gallery|photos|contacts)$/.test(nm))
+      return { text: `A website cannot open the phone's ${nm} app directly. Open it from your home screen. I can open YouTube, WhatsApp, Instagram, Maps, Gmail, Telegram, Spotify and websites.` };
+    return null; // unknown name -> let the AI answer (it will give the link)
+  }
+
+  // direct link request: "X ka link do", "link of X", "X website link"
+  m = l.match(/^(?:mujhe\s+)?(.+?)\s+(?:ka|ki|ke)\s+(?:website\s+)?(?:link|url|site)(?:\s+(?:do|dedo|de do|bhejo|batao|chahiye|dena))?$/) || l.match(/^(?:give me |send |get )?(?:the )?(?:link|url) (?:of|for) (.+)$/) || l.match(/^(.+?)\s+(?:website\s+)?link(?:\s+(?:do|dedo|de do|chahiye))?$/);
+  if (m) {
+    const nm = canon(m[1].replace(/\b(website|site|official|mujhe|ek)\b/g, ' ').replace(/\s+/g, ' ').trim());
+    if (nm.split(' ').length > 4) return null;
+    const s = SITES[nm] ? { url: SITES[nm], name: nm } : siteFromText(nm);
+    if (s) return { text: `${s.name}: ${s.url}`, acts: [{ label: 'Open ' + s.name, url: s.url }] };
+    return null; // AI will reply with the URL, and the app makes it tappable
+  }
+  return null;
+}
+
+function replyActs(cmd, spoken) {
+  const text = cmd.text;
+  conv.messages.push({ role: 'bot', text }); saveConv();
+  const b = addBubble(text, 'bot');
+  if (cmd.acts && cmd.acts.length) {
+    const row = document.createElement('div'); row.className = 'acts';
+    cmd.acts.forEach(a => { const x = document.createElement('button'); x.textContent = a.label; x.onclick = () => { window.location.href = a.url; }; row.appendChild(x); });
+    b.insertBefore(row, b.querySelector('.tools'));
+  }
+  if (!voiceOn && (spoken || S.voice)) speak(text.split('\n')[0]);
+  if (cmd.auto) setTimeout(() => launch(cmd.auto.url, cmd.auto.label), voiceOn ? 700 : 300);
+  return voiceOn ? text.split('\n')[0] : text;
+}
+window.runAssistant = runAssistant;
+
+// ================= KEEP SCREEN AWAKE while listening (hands-free) =================
+let wakeLock = null;
+async function lockScreen() { try { if ('wakeLock' in navigator && !wakeLock) { wakeLock = await navigator.wakeLock.request('screen'); wakeLock.addEventListener('release', () => { wakeLock = null; }); } } catch {} }
+function unlockScreen() { try { wakeLock?.release(); } catch {} wakeLock = null; }
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) return;
+  if (voiceOn || alarms.length) lockScreen();
+  // came back from another app: resume listening
+  if (voiceOn && !vPaused && !listening && !busy && vstate !== 'speaking' && vstate !== 'thinking') setTimeout(() => { try { voiceListen(); } catch {} }, 500);
+});
+// keep the screen awake while an alarm is waiting
+if (alarms.length) lockScreen();
 </script>
 </body>
 </html>
