@@ -539,9 +539,11 @@ input.mini{flex:1}
     <div class="qsec"><b>HOW IT SOUNDS</b></div>
     <div class="box">
       <label class="sw">Speak replies<input type="checkbox" id="sVoice"></label>
-      <label>Voice type<select id="sVtype"><option value="female">Female</option><option value="male">Male</option><option value="deep">Deep (heavy male)</option><option value="auto">Phone default</option></select></label>
+      <label>Voice type<select id="sVtype"><option value="female">Female</option><option value="male">Male</option><option value="deep">Deep (heavy male)</option><option value="human">Deep human (HD, best in English)</option><option value="auto">Phone default</option></select></label>
       <label class="sw">HD voice from Groq (English replies only)<input type="checkbox" id="sHd"></label>
       <p class="note" style="margin:0">HD voice sounds like a real person but reads English only. Turn it off for Hindi or Hinglish replies.</p>
+      <label class="sw">Interrupt Bodam by talking<input type="checkbox" id="sBarge"></label>
+      <p class="note" style="margin:0">Talk over Bodam to stop it, like a phone call. Works best with earphones. If it cuts itself off on loudspeaker, turn this off.</p>
       <label>Phone voice (advanced)<select id="sVoiceName"></select></label>
       <label>Speech speed: <span id="spdV"></span><input type="range" id="sSpeed" min="0.5" max="1.6" step="0.05"></label>
       <button class="pill" id="testVoice" style="align-self:flex-start">Test voice</button>
@@ -722,7 +724,7 @@ const LANGS = {
 };
 const STYLE = { Short: 'Keep replies to 1-3 sentences.', Balanced: 'Keep replies short and clear.', Detailed: 'Give detailed replies.' };
 const DEF = { name: 'Bodam', pers: 'Friendly', lang: 'Auto', style: 'Balanced', key: '', model: '', custom: '',
-              voice: true, voiceName: '', speed: 1, auto: false, engine: 'groq', user: '', memOn: true };
+              voice: true, voiceName: '', speed: 1, auto: false, engine: 'groq', user: '', memOn: true, barge: true };
 
 let S = { ...DEF, ...store.get('bodam_settings', {}) };
 if (!PERS[S.pers]) S.pers = DEF.pers;
@@ -865,6 +867,7 @@ function systemPrompt() {
          `add at the very end of your reply one line per fact: [[REMEMBER: short fact]]. ` +
          `If the user asks you to forget something, add [[FORGET: the fact]]. Never mention these tags.`;
   }
+  if (voiceOn) p += `\nYou are in a live voice call. Talk like a real person on a phone call: 1 to 3 short spoken sentences, natural and warm, no lists, no markdown, no headings. Start with the answer straight away. Only write code or files if the user clearly asks for them.`;
   return p;
 }
 function buildMessages(msgs, img) {
@@ -1129,7 +1132,7 @@ function loadVoices() {
   sel.value = S.voiceName;
 }
 if ('speechSynthesis' in window) { loadVoices(); speechSynthesis.onvoiceschanged = loadVoices; }
-const VT = { female: { pitch: 1.15, rate: 1, hd: 'diana' }, male: { pitch: 0.82, rate: 1, hd: 'daniel' }, deep: { pitch: 0.5, rate: 0.9, hd: 'troy' }, auto: { pitch: 1, rate: 1, hd: 'hannah' } };
+const VT = { female: { pitch: 1.15, rate: 1, hd: 'diana' }, male: { pitch: 0.82, rate: 1, hd: 'daniel' }, deep: { pitch: 0.72, rate: 0.92, hd: 'troy', eq: true }, human: { pitch: 0.7, rate: 0.93, hd: 'troy', eq: true, force: true }, auto: { pitch: 1, rate: 1, hd: 'hannah' } };
 const FEM = /female|woman|zira|samantha|veena|heera|kalpana|lekha|swara|neerja|aditi|raveena|susan|karen|moira|tessa|fiona|victoria|allison|ava|serena|google uk english female|-x-(hia|ena|enb|tpc|sfg|iol)/i;
 const MAL = /\bmale|\bman\b|david|mark|ravi|hemant|prabhat|madhur|rishi|daniel|alex|fred|thomas|george|arthur|google uk english male|-x-(hic|hid|enc|end|iom|tpd|tpf)/i;
 function pickVoice(lang) {
@@ -1139,7 +1142,7 @@ function pickVoice(lang) {
   const t = S.vtype || 'female';
   const exact = pool.filter(v => v.lang.replace('_', '-') === lang);
   const tryIn = arr => t === 'female' ? arr.find(v => FEM.test(v.name) && !/\bmale/i.test(v.name.replace(/female/i, '')))
-    : (t === 'male' || t === 'deep') ? arr.find(v => MAL.test(v.name) && !FEM.test(v.name)) : null;
+    : (t === 'male' || t === 'deep' || t === 'human') ? arr.find(v => MAL.test(v.name) && !FEM.test(v.name)) : null;
   return tryIn(exact) || tryIn(pool) || exact[0] || pool[0] || null;
 }
 function speechText(text) {
@@ -1157,6 +1160,7 @@ function makeUtter(text) {
 // HD voice (Groq Orpheus, English only)
 let hdAudio = null, hdRun = 0, hdWarned = false;
 function stopSpeech() {
+  vqCancel();
   hdRun++;
   if (hdAudio) { try { hdAudio.pause(); } catch {} hdAudio = null; }
   if ('speechSynthesis' in window) speechSynthesis.cancel();
@@ -1179,7 +1183,33 @@ async function hdFetch(chunk) {
   if (!r.ok) { let m = ''; try { m = (await r.json()).error?.message || ''; } catch {} const e = new Error(m || 'HD voice error ' + r.status); e.status = r.status; throw e; }
   return URL.createObjectURL(await r.blob());
 }
-const useHd = text => S.hd && S.key && !/[\u0900-\u097F]/.test(text);
+const useHd = text => (S.hd || (VT[S.vtype] || {}).force) && S.key && !/[\u0900-\u097F]/.test(text);
+let eqCtx = null;
+function playUrl(url) {
+  return new Promise(res => {
+    const a = new Audio(url); hdAudio = a;
+    const t = VT[S.vtype] || VT.female;
+    a.playbackRate = Math.min(1.6, Math.max(0.6, S.speed));
+    if (t.eq) {
+      // deep human voice: slightly lower pitch + warm bass + soft top end + gentle compression
+      try {
+        a.preservesPitch = false; a.mozPreservesPitch = false; a.webkitPreservesPitch = false;
+        a.playbackRate = Math.min(1.5, Math.max(0.6, S.speed * 0.93));
+        eqCtx = eqCtx || new (window.AudioContext || window.webkitAudioContext)();
+        eqCtx.resume?.();
+        const low = eqCtx.createBiquadFilter(); low.type = 'lowshelf'; low.frequency.value = 190; low.gain.value = 7;
+        const warm = eqCtx.createBiquadFilter(); warm.type = 'peaking'; warm.frequency.value = 450; warm.Q.value = 0.8; warm.gain.value = 2;
+        const hi = eqCtx.createBiquadFilter(); hi.type = 'highshelf'; hi.frequency.value = 5500; hi.gain.value = -4;
+        const comp = eqCtx.createDynamicsCompressor(); comp.threshold.value = -20; comp.ratio.value = 3;
+        const src = eqCtx.createMediaElementSource(a);
+        src.connect(low); low.connect(warm); warm.connect(hi); hi.connect(comp); comp.connect(eqCtx.destination);
+      } catch {}
+    }
+    const done = () => { URL.revokeObjectURL(url); res(); };
+    a.onended = done; a.onerror = done; a.onpause = done;
+    a.play().catch(done);
+  });
+}
 async function speakHd(text) {
   const run = ++hdRun, parts = hdChunks(text);
   if (!parts.length) return;
@@ -1188,13 +1218,7 @@ async function speakHd(text) {
     const url = await next;
     if (run !== hdRun) { URL.revokeObjectURL(url); return; }
     if (i + 1 < parts.length) next = hdFetch(parts[i + 1]); next.catch?.(() => {});
-    await new Promise(res => {
-      const a = new Audio(url); hdAudio = a;
-      a.playbackRate = Math.min(1.6, Math.max(0.6, S.speed));
-      const done = () => { URL.revokeObjectURL(url); res(); };
-      a.onended = done; a.onerror = done; a.onpause = done;
-      a.play().catch(done);
-    });
+    await playUrl(url);
     if (run !== hdRun) return;
   }
 }
@@ -1224,6 +1248,114 @@ function speak(text, force) {
   stopSpeech(); speakAny(text);
 }
 
+// ---------- streaming speech: speak sentence by sentence while the AI is still writing ----------
+let vq = null;
+function vqCancel() {
+  if (!vq) return;
+  const st = vq; vq = null; st.dead = true; st.items.length = 0; st.resolveDone?.();
+}
+function vqBegin() {
+  stopSpeech();
+  const st = { items: [], cut: 0, chars: 0, closed: false, playing: false, dead: false, hdFail: false, resolveDone: null };
+  st.done = new Promise(r => { st.resolveDone = r; });
+  vq = st; return st;
+}
+function vqClean(t) {
+  return t.replace(/```[\s\S]*?(```|$)/g, ' Code is shown on screen. ').replace(/https?:\/\/\S+/g, ' link ')
+    .replace(/[*#`_>|]/g, '').replace(/\s+/g, ' ');
+}
+function vqNext(rest, first, final) {
+  const minLen = first ? 14 : 40;
+  let re = final ? /[.!?\u0964\u2026]+(?=\s|$)/g : /[.!?\u0964\u2026]+(?=\s)/g, m;
+  while ((m = re.exec(rest))) { const end = m.index + m[0].length; if (end >= minLen) return { text: rest.slice(0, end), len: end }; }
+  if (first) { re = /[,;:\u2013\u2014]\s/g; while ((m = re.exec(rest))) { const end = m.index + 1; if (end >= 26) return { text: rest.slice(0, end), len: end }; } }
+  if (rest.length > 200) { const i = rest.lastIndexOf(' ', 180); const end = i > 80 ? i : 180; return { text: rest.slice(0, end), len: end }; }
+  if (final && rest.trim()) return { text: rest, len: rest.length };
+  return null;
+}
+function vqFeed(st, full, final) {
+  if (!st || st.dead || vq !== st) return;
+  const clean = vqClean(stripTags(full));
+  while (st.chars < 1400) {
+    const r = vqNext(clean.slice(st.cut), st.chars === 0, final);
+    if (!r) break;
+    st.cut += r.len;
+    const text = r.text.trim();
+    if (!text || !/[\p{L}\p{N}]/u.test(text)) continue;
+    st.chars += text.length;
+    for (const piece of (text.length > 190 ? hdChunks(text) : [text])) st.items.push({ text: piece, audio: undefined });
+    vqPump(st).catch(() => {});
+  }
+}
+function vqFinish(st, full) {
+  if (!st || st.dead || vq !== st) return;
+  vqFeed(st, full, true);
+  st.closed = true;
+  if (!st.playing) { if (st.items.length) vqPump(st).catch(() => {}); else st.resolveDone?.(); }
+}
+function hdWarn(e) {
+  if (hdWarned) return; hdWarned = true;
+  toast(/terms/i.test(e.message) ? 'HD voice: accept the Orpheus terms once at console.groq.com/playground' : 'HD voice failed, using phone voice. ' + e.message);
+}
+function vqEnsure(st, it) {
+  if (!it || it.audio !== undefined) return;
+  it.audio = (useHd(it.text) && !st.hdFail) ? hdFetch(it.text).catch(e => { st.hdFail = true; hdWarn(e); return null; }) : null;
+}
+async function vqPump(st) {
+  if (st.playing) return;
+  st.playing = true;
+  while (!st.dead) {
+    const it = st.items.shift();
+    if (!it) break;
+    vqEnsure(st, it); vqEnsure(st, st.items[0]);   // fetch this sentence and the next one in parallel
+    const url = it.audio ? await it.audio : null;
+    if (st.dead) { if (url) URL.revokeObjectURL(url); break; }
+    if (url) await playUrl(url); else await browserSpeak(it.text);
+  }
+  st.playing = false;
+  if (!st.dead && st.closed && !st.items.length) st.resolveDone?.();
+}
+
+// ---------- barge-in: talk over Bodam to interrupt, like a phone call ----------
+let bargeStream = null, bargeKeep = null, bargeReuse = false, bargeRaf = 0;
+function bargeStop(killKeep) {
+  cancelAnimationFrame(bargeRaf);
+  bargeStream?.getTracks().forEach(t => t.stop()); bargeStream = null;
+  if (killKeep) { bargeKeep?.getTracks().forEach(t => t.stop()); bargeKeep = null; }
+}
+async function bargeStart() {
+  if (S.barge === false || bargeStream || !voiceOn || !navigator.mediaDevices?.getUserMedia) return;
+  let stream;
+  try { stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } }); }
+  catch { return; }
+  if (!voiceOn || vstate !== 'speaking' || bargeStream) { stream.getTracks().forEach(t => t.stop()); return; }
+  bargeStream = stream;
+  audioCtx = audioCtx || new (window.AudioContext || window.webkitAudioContext)();
+  audioCtx.resume?.();
+  const src = audioCtx.createMediaStreamSource(stream), an = audioCtx.createAnalyser(); an.fftSize = 1024; src.connect(an);
+  const data = new Uint8Array(an.fftSize), t0 = performance.now();
+  let avg = 0.02, loudSince = 0;
+  const loop = () => {
+    if (bargeStream !== stream) { try { src.disconnect(); } catch {} return; }
+    an.getByteTimeDomainData(data);
+    let sum = 0; for (const v of data) { const x = (v - 128) / 128; sum += x * x; }
+    const rms = Math.sqrt(sum / data.length), now = performance.now();
+    if (now - t0 > 600) {   // let the echo canceller settle first
+      if (rms > Math.max(0.07, avg * 3)) {
+        if (!loudSince) loudSince = now;
+        else if (now - loudSince > 380) {
+          bargeKeep = stream; bargeStream = null;
+          try { src.disconnect(); } catch {}
+          stopSpeech(); vSpeakFin?.();
+          return;
+        }
+      } else { loudSince = 0; avg = avg * 0.97 + rms * 0.03; }
+    }
+    bargeRaf = requestAnimationFrame(loop);
+  };
+  loop();
+}
+
 // ---------- voice input: smooth recorder + Groq Whisper (no beep) ----------
 let listening = false, micStream = null, recorder = null, chunks = [], audioCtx = null, rafId = 0, heard = false, discard = false;
 const canRecord = () => !!(navigator.mediaDevices?.getUserMedia && window.MediaRecorder);
@@ -1236,12 +1368,17 @@ function listen() {
 }
 async function startRecording() {
   stopSpeech();
-  try {
-    micStream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
-  } catch { return toast('Allow microphone access in browser settings.'); }
+  bargeReuse = false;
+  if (bargeKeep && bargeKeep.getTracks().some(t => t.readyState === 'live')) { micStream = bargeKeep; bargeKeep = null; bargeReuse = true; }
+  else {
+    bargeKeep?.getTracks().forEach(t => t.stop()); bargeKeep = null;
+    try {
+      micStream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
+    } catch { return toast('Allow microphone access in browser settings.'); }
+  }
   const mime = ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4', 'audio/ogg'].find(m => MediaRecorder.isTypeSupported(m)) || '';
   recorder = new MediaRecorder(micStream, mime ? { mimeType: mime } : {});
-  chunks = []; heard = false; discard = false;
+  chunks = []; heard = bargeReuse; discard = false;
   recorder.ondataavailable = e => { if (e.data.size) chunks.push(e.data); };
   recorder.onstop = onRecordStop;
   recorder.start(250);
@@ -1254,19 +1391,20 @@ function watchLevel() {
   const src = audioCtx.createMediaStreamSource(micStream);
   const an = audioCtx.createAnalyser(); an.fftSize = 1024; src.connect(an);
   const data = new Uint8Array(an.fftSize), bars = [...document.querySelectorAll('#bars i')];
+  const reused = bargeReuse; bargeReuse = false;
   const t0 = performance.now(); let lastLoud = t0, noise = 0, frames = 0, smooth = 0;
   const loop = () => {
     if (!listening) { src.disconnect(); return; }
     an.getByteTimeDomainData(data);
     let sum = 0; for (const v of data) { const x = (v - 128) / 128; sum += x * x; }
     const rms = Math.sqrt(sum / data.length), now = performance.now();
-    if (now - t0 < 350) { noise += rms; frames++; }
+    if (!reused && now - t0 < 350) { noise += rms; frames++; }
     const floor = frames ? noise / frames : 0.01, th = Math.max(0.018, floor * 2.2);
-    if (now - t0 > 350 && rms > th) { heard = true; lastLoud = now; }
+    if ((reused || now - t0 > 350) && rms > th) { heard = true; lastLoud = now; }
     smooth = smooth * 0.7 + Math.min(1, rms * 8) * 0.3; micLevel = smooth;
     $('ring').style.transform = `scale(${1 + smooth * 0.12})`;
     bars.forEach((b, i) => b.style.height = (4 + smooth * 18 * (0.55 + 0.45 * Math.abs(Math.sin(now / 120 + i)))) + 'px');
-    if (heard && now - lastLoud > 1400) return stopRecording(false);
+    if (heard && now - lastLoud > (voiceOn ? 800 : 1400)) return stopRecording(false);
     if (!heard && now - t0 > 8000) return stopRecording(true);
     if (now - t0 > 60000) return stopRecording(false);
     rafId = requestAnimationFrame(loop);
@@ -1393,7 +1531,7 @@ function loadSettingsForm() {
   $('sKey').value = S.key; fillModels(allModels); $('sCustom').value = S.custom;
   $('sVoice').checked = S.voice; $('sSpeed').value = S.speed; $('spdV').textContent = S.speed + 'x';
   $('sAuto').checked = S.auto; $('sEngine').value = S.engine; $('sUser').value = S.user; $('sMem').checked = S.memOn; $('sOrb').value = S.orb || 'rings';
-  $('sVtype').value = S.vtype || 'female'; $('sHd').checked = !!S.hd; $('ghToken').value = S.ghToken || ''; ghShow();
+  $('sVtype').value = S.vtype || 'female'; $('sHd').checked = !!S.hd; $('sBarge').checked = S.barge !== false; $('ghToken').value = S.ghToken || ''; ghShow();
   loadVoices(); renderMemory();
 }
 $('loadModels').onclick = async () => {
@@ -1718,6 +1856,7 @@ function setV(state) {
   $('vMuteL').textContent = vPaused ? 'Unmute' : 'Mute';
   $('vMute').classList.toggle('off', vPaused);
   $('voice').dataset.state = state;
+  if (state === 'speaking') bargeStart(); else bargeStop();
 }
 function openVoice() {
   if (!S.key) { toast('Add your Groq API key in Settings first'); return go('settings'); }
@@ -1735,6 +1874,7 @@ function openVoice() {
 function closeVoice() {
   stopCam();
   voiceOn = false; vPaused = false;
+  bargeStop(true);
   if (listening) stopRecording(true);
   stopSpeech();
   vSpeakFin?.();
@@ -1754,13 +1894,21 @@ async function voiceGotText(text) {
   $('vYou').textContent = text; $('vBot').textContent = '';
   setV('thinking');
   if (camOn) { const f = grabFrame(); if (f) pendingImg = f; }
-  const ans = await handle(text, true, part => { $('vBot').textContent = stripTags(part).replace(/```[\s\S]*?(```|$)/g, '[code in chat] ').slice(-260); });
-  if (!voiceOn) return;
-  if (ans) {
+  const st = vqBegin();
+  let started = false;
+  const ans = await handle(text, true, part => {
+    $('vBot').textContent = stripTags(part).replace(/```[\s\S]*?(```|$)/g, '[code in chat] ').slice(-260);
+    if (st.dead || vq !== st) return;
+    vqFeed(st, part, false);                       // first sentence starts speaking while the rest is still being written
+    if (!started && voiceOn && (st.items.length || st.playing)) { started = true; setV('speaking'); }
+  });
+  if (!voiceOn) { vqCancel(); return; }
+  if (ans && vq === st) {
     $('vBot').textContent = ans.replace(/```[\s\S]*?```/g, '[code in chat] ').slice(0, 320);
-    setV('speaking');
-    await speakAsync(ans);
-  }
+    vqFinish(st, ans);
+    if (!started) setV('speaking');
+    await st.done;
+  } else vqCancel();
   if (voiceOn && !vPaused) voiceListen(); else if (voiceOn) setV('idle');
 }
 function speakAsync(text) {
@@ -1961,18 +2109,18 @@ function saveSettings(quiet) {
   S = { ...S, name: $('sName').value.trim() || 'Bodam', pers: $('sPers').value, lang: $('sLang').value, style: $('sStyle').value,
         key: $('sKey').value.trim(), model: $('sModel').value, custom: $('sCustom').value, voice: $('sVoice').checked,
         voiceName: $('sVoiceName').value, speed: +$('sSpeed').value, auto: $('sAuto').checked,
-        engine: $('sEngine').value, user: $('sUser').value.trim(), memOn: $('sMem').checked, orb: $('sOrb').value, vtype: $('sVtype').value, hd: $('sHd').checked };
+        engine: $('sEngine').value, user: $('sUser').value.trim(), memOn: $('sMem').checked, orb: $('sOrb').value, vtype: $('sVtype').value, hd: $('sHd').checked, barge: $('sBarge').checked };
   store.set('bodam_settings', S); applyName(); refreshSummaries();
   if (!quiet) toast('Saved');
 }
-['sName', 'sPers', 'sLang', 'sStyle', 'sKey', 'sModel', 'sCustom', 'sVoice', 'sVoiceName', 'sSpeed', 'sAuto', 'sEngine', 'sUser', 'sMem', 'sOrb', 'sVtype', 'sHd']
+['sName', 'sPers', 'sLang', 'sStyle', 'sKey', 'sModel', 'sCustom', 'sVoice', 'sVoiceName', 'sSpeed', 'sAuto', 'sEngine', 'sUser', 'sMem', 'sOrb', 'sVtype', 'sHd', 'sBarge']
   .forEach(id => $(id).addEventListener('change', () => saveSettings(id === 'sSpeed' || id === 'sOrb' || id === 'sVtype')));
 
 function refreshSummaries() {
   $('pcName').textContent = S.name;
   $('bConn').textContent = S.key ? 'Ready' : 'Needed';
   $('bConn').className = 'badge ' + (S.key ? 'ok' : 'warn');
-  $('sumVoice').textContent = `${({ female: 'Female', male: 'Male', deep: 'Deep', auto: 'Default' })[S.vtype] || 'Female'}${S.hd ? ' HD' : ''} · ${S.lang} · ${S.speed}x`;
+  $('sumVoice').textContent = `${({ female: 'Female', male: 'Male', deep: 'Deep', human: 'Deep human', auto: 'Default' })[S.vtype] || 'Female'}${S.hd ? ' HD' : ''} · ${S.lang} · ${S.speed}x`;
   $('sumApps').textContent = S.ghToken ? 'GitHub connected · Instagram, YouTube' : 'GitHub, Instagram, YouTube';
   const n = history.filter(c => c.messages.length).length;
   $('sumChats').textContent = `${n} saved chat${n === 1 ? '' : 's'} · ${memory.length} memor${memory.length === 1 ? 'y' : 'ies'}`;
